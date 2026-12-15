@@ -3,8 +3,13 @@
 一个用 **Kotlin + Jetpack Compose** 写的安卓测速应用：实时显示当前速度，并统计里程、
 最高速度、平均速度与用时。测速在切后台 / 息屏后依然继续（前台服务 + 通知栏常驻）。
 
-当前版本：**1.2（versionCode 3）**。`assembleDebug` / `assembleRelease` / `testDebugUnitTest` / `lintDebug` 均可通过，
+当前版本：**1.3（versionCode 4）**。`assembleDebug` / `assembleRelease` / `testDebugUnitTest` / `lintDebug` 均可通过，
 产物在 `app/build/outputs/apk/debug/` 与 `app/build/outputs/apk/release/`。
+
+### 1.3 更新内容
+
+- 状态栏信息精简：不再显示常驻的 `惯性` 标签 / `+ 惯性`，只在惯性接管时显示 `惯性推算 xx%`
+- 移除 `SpeedState.inertialEnabled` 状态字段
 
 ### 1.2 更新内容
 
