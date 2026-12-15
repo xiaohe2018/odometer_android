@@ -13,6 +13,8 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.nsc.odometer.BuildConfig
+import com.nsc.odometer.inertial.InertialSnapshot
+import com.nsc.odometer.inertial.InertialSpeedSource
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -54,6 +56,12 @@ data class SpeedState(
     /** 按星座分组的卫星统计（GPS / 北斗 / GLONASS / ...）。 */
     val satelliteGroups: List<SatelliteGroup> = emptyList(),
     val providerLabel: String = "—",
+    /** 当前速度来自 GPS 还是惯性推算。 */
+    val speedSource: SpeedSource = SpeedSource.NONE,
+    /** 惯性推算是否已启用（通用模式下 IMU 数据源已启动）。 */
+    val inertialEnabled: Boolean = false,
+    /** 惯性推算置信度（0..1），仅 speedSource == INERTIAL 时有意义。 */
+    val inertialConfidence: Float = 0f,
     val message: String? = null,
 ) {
     val distanceKm: Double get() = distanceMeters / 1000.0
@@ -93,6 +101,9 @@ object SpeedMonitor {
     /** 低于该速度视为静止（m/s），≈ 2.9 km/h。 */
     private const val STOP_SPEED_MPS = 0.8
 
+    /** 超过该时间（毫秒）没有新的定位回调，认为 GPS 断流，尝试用惯性推算补上。 */
+    private const val GPS_STALE_MS = 3_000L
+
     private val _state = MutableStateFlow(SpeedState())
     val state: StateFlow<SpeedState> = _state.asStateFlow()
 
@@ -111,6 +122,15 @@ object SpeedMonitor {
     private var distanceMeters: Double = 0.0
     private var maxSpeedKmh: Double = 0.0
 
+    // ---- 惯性推算（无 GPS 时的兜底） ----
+    private var inertialSource: InertialSpeedSource? = null
+    /** 最近一次任意 provider 的有效定位时间（elapsedRealtime，毫秒）。 */
+    private var lastFixAtElapsed: Long = 0L
+    /** 最近一次惯性快照处理的时间（elapsedRealtime，毫秒），用于里程积分。 */
+    private var lastInertialAtElapsed: Long = 0L
+    /** 当前是否正由惯性推算接管速度（GPS 断流中）。 */
+    private var inertialActive: Boolean = false
+
     // ---- 演示模式 ----
     private var demoMode: Boolean = false
     private var demoSpeedKmh: Double = 0.0
@@ -119,6 +139,7 @@ object SpeedMonitor {
         override fun run() {
             if (!_state.value.running) return
             if (demoMode) advanceDemo()
+            checkGpsStale()
             _state.update { it.copy(elapsedMillis = elapsedMillis()) }
             handler.postDelayed(this, TICK_MS)
         }
@@ -159,6 +180,8 @@ object SpeedMonitor {
         segmentStartElapsed = SystemClock.elapsedRealtime()
         lastFixByProvider.clear()
         lastFixTimeByProvider.clear()
+        lastFixAtElapsed = 0L
+        lastInertialAtElapsed = 0L
 
         val l = object : LocationListener {
             override fun onLocationChanged(location: Location) = onFix(location)
@@ -186,11 +209,15 @@ object SpeedMonitor {
 
         listener = l
         registerGnssCallback(app, lm)
+        // 惯性推算仅在「通用速度」模式下启用
+        if (_state.value.mode == SpeedMode.AUTO) startInertial(app)
         _state.update {
             it.copy(
                 running = true,
                 demo = false,
                 providerLabel = if (providers.contains(LocationManager.GPS_PROVIDER)) "GPS" else "网络定位",
+                speedSource = SpeedSource.NONE,
+                inertialConfidence = 0f,
                 message = null,
             )
         }
@@ -207,16 +234,37 @@ object SpeedMonitor {
         }
     }
 
-    /** 切换速度模式并持久化。 */
+    /** 切换速度模式并持久化；惯性推算仅在通用速度模式下启用，切换时同步启停。 */
     fun setSpeedMode(context: Context, mode: SpeedMode) {
-        SpeedModePrefs.save(context, mode)
+        val app = context.applicationContext
+        val prev = _state.value.mode
+        SpeedModePrefs.save(app, mode)
         _state.update { it.copy(mode = mode) }
+        if (mode == prev) return
+        if (mode == SpeedMode.AUTO) {
+            if (_state.value.running && !demoMode) startInertial(app)
+        } else {
+            stopInertial()
+            _state.update {
+                it.copy(
+                    speedSource = if (it.speedSource == SpeedSource.INERTIAL) SpeedSource.STALE else it.speedSource,
+                    inertialConfidence = 0f,
+                )
+            }
+        }
     }
 
     /** 暂停：停止定位回调，保留已统计的数据。 */
     fun pause() {
         stopInternal()
-        _state.update { it.copy(speedKmh = 0.0, avgSpeedKmh = averageSpeedKmh()) }
+        _state.update {
+            it.copy(
+                speedKmh = 0.0,
+                avgSpeedKmh = averageSpeedKmh(),
+                speedSource = SpeedSource.NONE,
+                inertialConfidence = 0f,
+            )
+        }
     }
 
     /** 清零：停止并重置所有统计数据。 */
@@ -256,6 +304,9 @@ object SpeedMonitor {
         gnssCallback?.let { cb -> runCatching { locationManager?.unregisterGnssStatusCallback(cb) } }
         gnssCallback = null
         locationManager = null
+        stopInertial()
+        lastFixAtElapsed = 0L
+        lastInertialAtElapsed = 0L
         if (_state.value.running) {
             baseElapsed = elapsedMillis()
             _state.update { it.copy(running = false, demo = false) }
@@ -365,6 +416,11 @@ object SpeedMonitor {
         val mode = _state.value.mode
 
         val accuracyOk = !location.hasAccuracy() || location.accuracy <= MAX_ACCURACY_METERS
+
+        // 精度太差且当前正好由惯性推算接管时，直接忽略，避免把惯性速度覆盖成 0
+        if (!accuracyOk && inertialActive) return
+
+        if (accuracyOk) lastFixAtElapsed = now
         val prev = lastFixByProvider[providerKey]
         val prevAt = lastFixTimeByProvider[providerKey] ?: 0L
 
@@ -431,6 +487,10 @@ object SpeedMonitor {
         lastFixByProvider[providerKey] = location
         lastFixTimeByProvider[providerKey] = now
 
+        // 用 GPS 有效定位给惯性估计器做锚点
+        anchorInertial(location, prev, providerSpeed, coordinateSpeed, accuracyOk, providerKey)
+        inertialActive = false
+
         _state.update {
             it.copy(
                 speedKmh = kmh,
@@ -444,7 +504,115 @@ object SpeedMonitor {
                     LocationManager.NETWORK_PROVIDER -> "网络定位"
                     else -> it.providerLabel
                 },
+                speedSource = SpeedSource.GPS,
+                inertialConfidence = 0f,
             )
+        }
+    }
+
+    // ------------------------------------------------------------------ 惯性推算
+
+    private fun startInertial(context: Context) {
+        stopInertial()
+        val src = InertialSpeedSource(context)
+        if (!src.available) {
+            Log.i(TAG, "inertial sensors unavailable, skip IMU fallback")
+            return
+        }
+        if (src.start(handler) { snapshot -> onInertialSnapshot(snapshot) }) {
+            inertialSource = src
+            _state.update { it.copy(inertialEnabled = true) }
+        } else {
+            Log.w(TAG, "startInertial failed")
+        }
+    }
+
+    private fun stopInertial() {
+        inertialSource?.stop()
+        inertialSource = null
+        inertialActive = false
+        if (_state.value.inertialEnabled) {
+            _state.update { it.copy(inertialEnabled = false) }
+        }
+    }
+
+    /** 把 GPS 速度 / 航向作为惯性估计器的锚点（仅通用模式、GPS provider、精度可信时）。 */
+    private fun anchorInertial(
+        location: Location,
+        prev: Location?,
+        providerSpeed: Double?,
+        coordinateSpeed: Double?,
+        accuracyOk: Boolean,
+        providerKey: String,
+    ) {
+        val src = inertialSource ?: return
+        if (!accuracyOk || providerKey != LocationManager.GPS_PROVIDER) return
+        // 取最可信的一路速度；两者都没有时不要瞎锚一个 0
+        val anchorSpeed = providerSpeed ?: coordinateSpeed ?: return
+        val tNs = SystemClock.elapsedRealtimeNanos()
+        if (anchorSpeed < STOP_SPEED_MPS) {
+            src.anchor(0.0, 0.0, tNs)
+            return
+        }
+        val bearingRad = when {
+            location.hasBearing() -> Math.toRadians(location.bearing.toDouble())
+            prev != null && GeoMath.distanceMeters(prev, location) >= MIN_STEP_METERS ->
+                GeoMath.bearingRadians(prev, location)
+            else -> null
+        }
+        if (bearingRad != null) src.anchor(anchorSpeed, bearingRad, tNs)
+    }
+
+    /** 惯性快照回调（主线程，约 10 Hz）。仅在通用模式 + GPS 断流时用惯性速度接管。 */
+    private fun onInertialSnapshot(snapshot: InertialSnapshot) {
+        if (!_state.value.running || demoMode || _state.value.mode != SpeedMode.AUTO) return
+        val now = SystemClock.elapsedRealtime()
+        val gpsFresh = lastFixAtElapsed > 0L && now - lastFixAtElapsed <= GPS_STALE_MS
+        if (gpsFresh) {
+            lastInertialAtElapsed = now
+            return
+        }
+        if (!snapshot.valid) {
+            // 惯性也失效（置信度耗尽 / 还没建立锚点）：把来源标成过期，避免继续冒称「惯性推算」
+            lastInertialAtElapsed = now
+            if (inertialActive) {
+                inertialActive = false
+                _state.update {
+                    it.copy(
+                        speedSource = SpeedSource.STALE,
+                        inertialConfidence = snapshot.confidence,
+                    )
+                }
+            }
+            return
+        }
+        val dtSec = if (lastInertialAtElapsed == 0L) 0.0 else
+            ((now - lastInertialAtElapsed) / 1000.0).coerceIn(0.0, 0.5)
+        lastInertialAtElapsed = now
+        if (dtSec > 0.0) distanceMeters += snapshot.speedMps * dtSec
+
+        val kmh = snapshot.speedMps * 3.6
+        if (kmh > maxSpeedKmh) maxSpeedKmh = kmh
+        inertialActive = true
+        _state.update {
+            it.copy(
+                speedKmh = kmh,
+                maxSpeedKmh = maxSpeedKmh,
+                avgSpeedKmh = averageSpeedKmh(),
+                distanceMeters = distanceMeters,
+                speedSource = SpeedSource.INERTIAL,
+                inertialConfidence = snapshot.confidence,
+            )
+        }
+    }
+
+    /** GPS 长时间没新定位（且惯性也没接管）时，把来源标成过期。 */
+    private fun checkGpsStale() {
+        val s = _state.value
+        if (s.demo || s.speedSource != SpeedSource.GPS) return
+        if (lastFixAtElapsed == 0L) return
+        if (SystemClock.elapsedRealtime() - lastFixAtElapsed > GPS_STALE_MS) {
+            _state.update { it.copy(speedSource = SpeedSource.STALE) }
         }
     }
 

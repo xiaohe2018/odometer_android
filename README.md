@@ -3,7 +3,16 @@
 一个用 **Kotlin + Jetpack Compose** 写的安卓测速应用：实时显示当前速度，并统计里程、
 最高速度、平均速度与用时。测速在切后台 / 息屏后依然继续（前台服务 + 通知栏常驻）。
 
-当前状态：**`assembleDebug` 编译通过，`lintDebug` 零告警**，产物 `app/build/outputs/apk/debug/app-debug.apk`（约 9 MB）。
+当前版本：**1.2（versionCode 3）**。`assembleDebug` / `assembleRelease` / `testDebugUnitTest` / `lintDebug` 均可通过，
+产物在 `app/build/outputs/apk/debug/` 与 `app/build/outputs/apk/release/`。
+
+### 1.2 更新内容
+
+- 新增**惯性推算**：通用速度模式下 GPS 断流时，用 IMU（加速度计 + 陀螺仪，停站 ZUPT 锚点）继续估算速度与里程
+- 状态栏新增 `惯性` 标签，以及 `惯性推算 xx%` / `无信号` 状态显示
+- 表盘上限 300 → 400 km/h，覆盖高铁场景
+- 新增 `InertialEstimator` 单元测试（`gradle testDebugUnitTest`）
+- 设计文档：`docs/subway-hsr-inertial-speed.md`
 
 ---
 
@@ -103,15 +112,21 @@ Release 包不会显示这个入口（`BuildConfig.DEBUG` 控制）。
 ```
 app/src/main/java/com/nsc/odometer/
 ├── MainActivity.kt                  # 只负责 setContent
+├── inertial/
+│   ├── InertialEstimator.kt         # ★ 纯算法：速度积分 + 停站 ZUPT + 零偏估计
+│   └── InertialSpeedSource.kt       # SensorManager 接线 + 世界系变换 + 重力剔除
 ├── location/
-│   ├── GeoMath.kt                    # 两点距离（Location.distanceTo）
+│   ├── GeoMath.kt                   # 两点距离（Location.distanceTo）/ 方位角
 │   ├── LocationHelper.kt            # 权限 / 定位开关检查
 │   ├── SpeedMode.kt                 # 三种速度模式枚举 + 持久化
-│   └── SpeedMonitor.kt              # ★ 核心：LocationManager 监听 + 里程/最高/平均计算
+│   ├── SpeedSource.kt               # 速度来源枚举（GPS / INERTIAL / STALE）
+│   └── SpeedMonitor.kt              # ★ 核心：LocationManager 监听 + GPS/惯性融合 + 里程/最高/平均
 ├── service/SpeedService.kt          # 前台服务，通知栏实时显示速度与里程
 └── ui/
     ├── SpeedScreen.kt               # 表盘 UI + 权限申请流程
     └── theme/Theme.kt               # 深色配色
+app/src/test/java/com/nsc/odometer/inertial/
+└── InertialEstimatorTest.kt         # 惯性估计器单元测试
 ```
 
 ### 速度模式（界面上方可切换，选择会记住）
@@ -142,6 +157,25 @@ app/src/main/java/com/nsc/odometer/
 - **平均速度** = 总里程 ÷ 总用时（含停车时间），运行满 3 秒后才显示，避免除零。
 - **最高速度**取全程最大瞬时速度。
 
+### 惯性推算（地铁 / 隧道无 GPS 兜底）
+
+详见 [`docs/subway-hsr-inertial-speed.md`](docs/subway-hsr-inertial-speed.md)。要点：
+
+- **传感器**：加速度计 + `TYPE_GAME_ROTATION_VECTOR`（陀螺仪 + 加速度计，**不用磁力计**，避开车厢磁场干扰）
+  + 陀螺仪。设备系加速度换到世界系（东-北-天）并剔除重力后，对水平分量做一次积分得到速度矢量，取模长得速度。
+- **停站锚点（ZUPT）**：持续静止（|a| < 0.12 m/s²、角速度 < 0.15 rad/s，保持 ≥ 1 s）且估算速度 < 2.5 m/s
+  时判定停站，速度清零，同时在线估计加速度零偏。地铁每站停靠会自动重置误差。
+- **置信度**：距上次锚点每过 3 分钟线性衰减到 0，置信度耗尽后界面显示「无信号」。
+- **GPS 融合**：GPS 超过 3 s 无有效定位（或精度 > 60 m）时切换到惯性速度，里程也按惯性速度积分；
+  GPS 恢复后立即重新锚定。界面状态会显示 `惯性推算 xx%` / `无信号`，不会冒称 GPS。
+- **启用模式**：惯性推算**只在「通用速度」模式下启用**（系统速度 / 坐标差分不启动 IMU），
+  切换速度模式时自动启停。
+- **界面标签**：启用惯性推算（通用模式且 IMU 启动成功）时，状态栏会显示 `惯性` 标签（接管中琥珀色 / 待命蓝色）。
+- **前提**：手机需固定在桌板 / 座位 / 支架上，手持或放口袋里结果不可信；启动时若已在行驶中，
+  需要等一次停站 + 起步才能建立锚点（高铁场景优先用 GPS，断流时靠最后速度 / 惯性兜底）。
+- **测试**：`gradle testDebugUnitTest` 跑 `InertialEstimatorTest`（合成数据：零偏学习、加速积分、
+  巡航不误触发停站、制动归零、GPS 锚点、置信度衰减等）。
+
 ---
 
 ## 五、已知限制 / 可继续做的事
@@ -152,6 +186,9 @@ app/src/main/java/com/nsc/odometer/
 - [ ] **屏幕常亮**：可加 `FLAG_KEEP_SCREEN_ON` 开关。
 - [ ] **单位切换**：mph / km/h。
 - [ ] **GPS 冷启动提示**：可以在拿不到定位时显示"正在搜索卫星…"。
+- [ ] **地铁站间距离表**：离线预置站间距，用「站间时间 + 距离」校准惯性平均速度。
+- [ ] **高铁匀速先验**：长隧道内检测到稳定巡航时直接用最后速度，不做积分。
+- [ ] **手机未固定检测**：手拿 / 口袋姿态突变时降低惯性置信度或暂停推算。
 
 ---
 

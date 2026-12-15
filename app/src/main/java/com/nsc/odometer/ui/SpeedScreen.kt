@@ -13,6 +13,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -61,6 +63,7 @@ import com.nsc.odometer.location.LocationHelper
 import com.nsc.odometer.location.SatelliteGroup
 import com.nsc.odometer.location.SpeedMode
 import com.nsc.odometer.location.SpeedMonitor
+import com.nsc.odometer.location.SpeedSource
 import com.nsc.odometer.location.SpeedState
 import com.nsc.odometer.service.SpeedService
 import com.nsc.odometer.ui.theme.AppAccent
@@ -236,32 +239,43 @@ private fun SpeedScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StatusRow(state: SpeedState, onSatelliteClick: () -> Unit) {
     // accuracyMeters 只有在收到一次有效定位后才会 >= 0
     val hasFix = state.accuracyMeters > 0f
+    val inertial = state.running && state.speedSource == SpeedSource.INERTIAL
+    val stale = state.running && state.speedSource == SpeedSource.STALE
     val statusText = when {
         !state.running -> "未开始"
+        inertial -> "惯性推算 ${(state.inertialConfidence * 100).toInt()}%"
+        stale -> "无信号"
         !hasFix -> "搜星中…"
         else -> state.providerLabel
     }
     val statusDot = when {
         !state.running -> Color(0xFF64748B)
+        inertial -> Color(0xFFFBBF24)
+        stale -> Color(0xFFFCA5A5)
         !hasFix -> Color(0xFFFBBF24)
         else -> AppAccent
     }
-    Row(
+    FlowRow(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Pill(text = statusText, dotColor = statusDot)
+        if (state.inertialEnabled) {
+            Pill(
+                text = "惯性",
+                dotColor = if (inertial) Color(0xFFFBBF24) else Color(0xFF60A5FA),
+            )
+        }
         if (state.accuracyMeters > 0f) {
-            Spacer(Modifier.width(10.dp))
             Pill(text = "精度 ±${"%.0f".format(Locale.US, state.accuracyMeters)} m")
         }
         if (state.satellitesVisible > 0) {
-            Spacer(Modifier.width(10.dp))
             Pill(
                 text = "卫星 ${state.satellitesUsed}/${state.satellitesVisible}",
                 modifier = Modifier.clickable { onSatelliteClick() },
@@ -388,8 +402,8 @@ private fun ModeSelector(mode: SpeedMode, onSelect: (SpeedMode) -> Unit) {
 
 @Composable
 private fun SpeedDial(speedKmh: Double, modifier: Modifier = Modifier) {
-    // 表盘满格刻度：覆盖高铁/飞机等高速场景
-    val maxKmh = 300.0
+    // 表盘满格刻度：覆盖高铁（350 km/h）/ 飞机等高速场景
+    val maxKmh = 400.0
     val progress = (speedKmh / maxKmh).coerceIn(0.0, 1.0).toFloat()
 
     Box(modifier = modifier.aspectRatio(1f), contentAlignment = Alignment.Center) {
