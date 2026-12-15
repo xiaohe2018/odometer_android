@@ -58,8 +58,6 @@ data class SpeedState(
     val providerLabel: String = "—",
     /** 当前速度来自 GPS 还是惯性推算。 */
     val speedSource: SpeedSource = SpeedSource.NONE,
-    /** 惯性推算是否已启用（通用模式下 IMU 数据源已启动）。 */
-    val inertialEnabled: Boolean = false,
     /** 惯性推算置信度（0..1），仅 speedSource == INERTIAL 时有意义。 */
     val inertialConfidence: Float = 0f,
     val message: String? = null,
@@ -521,7 +519,6 @@ object SpeedMonitor {
         }
         if (src.start(handler) { snapshot -> onInertialSnapshot(snapshot) }) {
             inertialSource = src
-            _state.update { it.copy(inertialEnabled = true) }
         } else {
             Log.w(TAG, "startInertial failed")
         }
@@ -531,9 +528,6 @@ object SpeedMonitor {
         inertialSource?.stop()
         inertialSource = null
         inertialActive = false
-        if (_state.value.inertialEnabled) {
-            _state.update { it.copy(inertialEnabled = false) }
-        }
     }
 
     /** 把 GPS 速度 / 航向作为惯性估计器的锚点（仅通用模式、GPS provider、精度可信时）。 */

@@ -266,12 +266,6 @@ private fun StatusRow(state: SpeedState, onSatelliteClick: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Pill(text = statusText, dotColor = statusDot)
-        if (state.inertialEnabled) {
-            Pill(
-                text = "惯性",
-                dotColor = if (inertial) Color(0xFFFBBF24) else Color(0xFF60A5FA),
-            )
-        }
         if (state.accuracyMeters > 0f) {
             Pill(text = "精度 ±${"%.0f".format(Locale.US, state.accuracyMeters)} m")
         }
