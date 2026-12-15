@@ -124,7 +124,7 @@ app/src/main/java/com/nsc/odometer/
 
 两点距离用 `GeoMath.distanceMeters()` → `Location.distanceTo()`（WGS-84 椭球 Vincenty 反解）。
 
-顶部状态栏会显示 GNSS 卫星数 `卫星 已用/可见`，下一行按星座细分（如 `GPS 6/12 · 北斗 5/9 · GLONASS 0/4`）：
+顶部状态栏会显示 GNSS 卫星数 `卫星 已用/可见`，点击该标签会弹出按星座细分的列表（如 `GPS 6/12 · 北斗 5/9 · GLONASS 0/4`）：
 通过 `GnssStatus.Callback` 统计 `usedInFix` 为 true 的卫星数，按 `getConstellationType`
 区分 GPS / 北斗 / GLONASS / GALILEO / QZSS / SBAS（需精确位置权限；无信号时不显示）。
 

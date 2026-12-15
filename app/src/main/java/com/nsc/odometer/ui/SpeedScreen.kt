@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
@@ -57,6 +58,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nsc.odometer.BuildConfig
 import com.nsc.odometer.location.LocationHelper
+import com.nsc.odometer.location.SatelliteGroup
 import com.nsc.odometer.location.SpeedMode
 import com.nsc.odometer.location.SpeedMonitor
 import com.nsc.odometer.location.SpeedState
@@ -132,6 +134,8 @@ private fun SpeedScreen(
     onSelectMode: (SpeedMode) -> Unit,
     onStartDemo: () -> Unit,
 ) {
+    var showSatellites by remember { mutableStateOf(false) }
+
     val primaryLabel = when {
         !hasPermission -> "授予定位权限"
         !locationEnabled && !state.demo -> "打开系统定位"
@@ -161,20 +165,7 @@ private fun SpeedScreen(
                 .padding(horizontal = 24.dp, vertical = 18.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            StatusRow(state)
-
-            if (state.satelliteGroups.isNotEmpty()) {
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = state.satelliteGroups.joinToString("  ·  ") {
-                        "${it.name} ${it.used}/${it.visible}"
-                    },
-                    color = Color(0xFF64748B),
-                    fontSize = 12.sp,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
+            StatusRow(state, onSatelliteClick = { showSatellites = true })
 
             Spacer(Modifier.height(16.dp))
 
@@ -239,34 +230,50 @@ private fun SpeedScreen(
             }
         }
     }
+
+    if (showSatellites) {
+        SatelliteDialog(state = state, onDismiss = { showSatellites = false })
+    }
 }
 
 @Composable
-private fun StatusRow(state: SpeedState) {
+private fun StatusRow(state: SpeedState, onSatelliteClick: () -> Unit) {
+    // accuracyMeters 只有在收到一次有效定位后才会 >= 0
+    val hasFix = state.accuracyMeters > 0f
+    val statusText = when {
+        !state.running -> "未开始"
+        !hasFix -> "搜星中…"
+        else -> state.providerLabel
+    }
+    val statusDot = when {
+        !state.running -> Color(0xFF64748B)
+        !hasFix -> Color(0xFFFBBF24)
+        else -> AppAccent
+    }
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Pill(
-            text = if (state.running) state.providerLabel else "未开始",
-            dotColor = if (state.running) AppAccent else Color(0xFF64748B),
-        )
+        Pill(text = statusText, dotColor = statusDot)
         if (state.accuracyMeters > 0f) {
             Spacer(Modifier.width(10.dp))
             Pill(text = "精度 ±${"%.0f".format(Locale.US, state.accuracyMeters)} m")
         }
         if (state.satellitesVisible > 0) {
             Spacer(Modifier.width(10.dp))
-            Pill(text = "卫星 ${state.satellitesUsed}/${state.satellitesVisible}")
+            Pill(
+                text = "卫星 ${state.satellitesUsed}/${state.satellitesVisible}",
+                modifier = Modifier.clickable { onSatelliteClick() },
+            )
         }
     }
 }
 
 @Composable
-private fun Pill(text: String, dotColor: Color? = null) {
+private fun Pill(text: String, dotColor: Color? = null, modifier: Modifier = Modifier) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .clip(RoundedCornerShape(50))
             .background(Color(0xFF16233A))
             .padding(horizontal = 12.dp, vertical = 6.dp),
@@ -283,6 +290,67 @@ private fun Pill(text: String, dotColor: Color? = null) {
             Spacer(Modifier.width(6.dp))
         }
         Text(text = text, color = AppTextSecondary, fontSize = 12.sp)
+    }
+}
+
+@Composable
+private fun SatelliteDialog(state: SpeedState, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF111C2E),
+        title = {
+            Text(
+                text = "卫星详情",
+                color = Color(0xFFE2E8F0),
+                fontSize = 18.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        },
+        text = {
+            Column {
+                Text(
+                    text = "参与定位 ${state.satellitesUsed} / 跟踪 ${state.satellitesVisible}",
+                    color = AppTextSecondary,
+                    fontSize = 12.sp,
+                )
+                Spacer(Modifier.height(12.dp))
+                if (state.satelliteGroups.isEmpty()) {
+                    Text("暂无卫星数据", color = AppTextSecondary, fontSize = 13.sp)
+                } else {
+                    state.satelliteGroups.forEach { group ->
+                        SatelliteDetailRow(group)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("关闭", color = AppAccent)
+            }
+        },
+    )
+}
+
+@Composable
+private fun SatelliteDetailRow(group: SatelliteGroup) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = group.name,
+            color = Color(0xFFE2E8F0),
+            fontSize = 14.sp,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = "${group.used} / ${group.visible}",
+            color = if (group.used > 0) AppAccent else AppTextSecondary,
+            fontSize = 14.sp,
+            style = TextStyle(fontFeatureSettings = "tnum"),
+        )
     }
 }
 
