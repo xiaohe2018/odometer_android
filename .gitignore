@@ -1,12 +1,39 @@
-*.iml
+# Gradle files
 .gradle/
-local.properties
-.idea/
-.DS_Store
 build/
+.kotlin/
+
+# Local configuration file (sdk path, etc)
+local.properties
+
+# 本地工具链（SDK / Gradle 下载文件，不入库）
+.tools/
+
+# Log/OS Files
+*.log
+.DS_Store
+
+# Android Studio generated files and folders
 captures/
 .externalNativeBuild/
 .cxx/
-.tools/
-*.apk
 *.aab
+*.apk
+output-metadata.json
+
+# IntelliJ
+*.iml
+.idea/
+misc.xml
+deploymentTargetDropDown.xml
+render.experimental.xml
+
+# Keystore files
+*.jks
+*.keystore
+
+# Google Services (e.g. APIs or Firebase)
+google-services.json
+
+# Android Profiling
+*.hprof
