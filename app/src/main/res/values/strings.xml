@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">测速表</string>
+    <string name="notif_channel_name">测速进行中</string>
+    <string name="notif_channel_desc">息屏时保持测速与里程统计</string>
+    <string name="notif_title">正在测速</string>
+</resources>

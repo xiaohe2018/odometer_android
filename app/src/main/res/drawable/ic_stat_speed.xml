@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 通知栏小图标：必须是纯白剪影 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24"
+    android:tint="#FFFFFFFF">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,4a8,8 0 0,1 8,8c0,1.9 -0.66,3.65 -1.77,5.03l-1.42,-1.42A6,6 0 0,0 18,12a6,6 0 0,0 -9.6,-4.8L7,5.77A7.96,7.96 0 0,1 12,4z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M13.4,10.6l4.6,-3.2 -2.9,4.9a1.6,1.6 0 1,1 -1.7,-1.7z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M4,18h16v2H4z" />
+</vector>
